@@ -1,0 +1,31 @@
+{
+  "updated_at": "2026-12-25",
+  "targets": {
+    "/": {
+      "text-contrast": 2
+    },
+    "/about": {
+      "text-contrast": 2
+    },
+    "/convert": {},
+    "/courses": {},
+    "/downloads": {},
+    "/marketplace": {
+      "control-size": 8
+    },
+    "/nami": {},
+    "/settings": {
+      "control-gap": 18,
+      "text-contrast": 2
+    },
+    "/study": {
+      "control-gap": 4,
+      "control-size": 7,
+      "font-size": 4,
+      "label-consistency": 3,
+      "text-contrast": 3
+    },
+    "/telegram": {},
+    "/tools": {}
+  }
+}
