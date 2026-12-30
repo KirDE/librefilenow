@@ -114,6 +114,50 @@ def validate(cmd, args):
             raise ValueError("web.invalid_request")
     check_paths(args)
 
+class EventLog:
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.ring = collections.deque(maxlen=400)
+        # A burst of progress events must not evict the only notification
+        # that releases a tab waiting for the next file in a batch.
+        self.completions = collections.deque(maxlen=400)
+        self.last_lost_conversion = 0
+        self.revision = 0
+        self.queue = None
+
+    def append(self, data):
+        with self.changed:
+            self.revision += 1
+            if data["event"] == "queue-state-update":
+                self.queue = data
+            if data["event"].endswith("-complete"):
+                if len(self.completions) == self.completions.maxlen:
+                    index, removed = self.completions[0]
+                    if removed["event"] == "convert-complete":
+                        self.last_lost_conversion = index
+                self.completions.append((self.revision, data))
+            self.ring.append((self.revision, data))
+            self.changed.notify_all()
+
+    def poll(self, cursor, boot):
+        with self.changed:
+            if cursor is not None and (type(cursor) is not int or cursor < 0):
+                raise ValueError("web.invalid_request")
+            if boot != BOOT or cursor is None or cursor > self.revision:
+                return dict(boot=BOOT, cursor=self.revision, events=[self.queue] if self.queue else [])
+            self.changed.wait_for(lambda: cursor < self.revision, timeout=20)
+            batch = []
+            if self.ring and cursor < self.ring[0][0] - 1:
+                # Only replay completions that fell out of the ring and
+                # haven't been seen by this tab. The queue is a full snapshot.
+                batch.extend(data for index, data in self.completions if cursor < index < self.ring[0][0])
+                if self.queue and not any(data is self.queue for _, data in self.ring):
+                    batch.append(self.queue)
+            batch.extend(data for index, data in self.ring if index > cursor)
+            return dict(boot=BOOT, cursor=self.revision, events=batch,
+                        lostConversions=cursor < self.last_lost_conversion)
+
+
 class Transport:
     def __init__(self):
         self.socket = socket.socket(socket.AF_UNIX)
@@ -122,10 +166,7 @@ class Transport:
         self.socket.listen(1)
         self.ready = threading.Event()
         self.lock = threading.Lock()
-        self.events = threading.Condition()
-        self.ring = collections.deque(maxlen=400)
-        self.revision = 0
-        self.queue = None
+        self.events = EventLog()
         self.pending = {}
         self.serial = itertools.count(1)
         self.stream = None
@@ -145,12 +186,7 @@ class Transport:
                         self.ready.set()
                         print("LibreGet relay ready", flush=True)
                     elif "event" in data:
-                        with self.events:
-                            self.revision += 1
-                            if data["event"] == "queue-state-update":
-                                self.queue = data
-                            self.ring.append((self.revision, data))
-                            self.events.notify_all()
+                        self.events.append(data)
                     else:
                         with self.lock:
                             job = self.pending.pop(data["id"], None)
@@ -204,17 +240,6 @@ class Transport:
             with self.lock:
                 self.pending.pop(i, None)
 
-    def poll(self, cursor, boot):
-        with self.events:
-            if boot != BOOT or cursor is None:
-                return dict(boot=BOOT, cursor=self.revision, events=[self.queue] if self.queue else [])
-            if type(cursor) is not int or cursor < 0:
-                raise ValueError("web.invalid_request")
-            if cursor > self.revision:
-                return dict(boot=BOOT, cursor=self.revision, events=[self.queue] if self.queue else [])
-            self.events.wait_for(lambda: cursor < self.revision, timeout=20)
-            batch = [data for index, data in self.ring if index > cursor]
-            return dict(boot=BOOT, cursor=self.revision, events=batch)
 
 def content_policy(index):
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(code).digest()).decode() + "'"
@@ -275,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/invoke":
                     return self.respond(self.server.relay.call(body["cmd"], body.get("args", {})))
                 if path == "/api/events":
-                    return self.respond(self.server.relay.poll(body.get("cursor"), body.get("boot")))
+                    return self.respond(self.server.relay.events.poll(body.get("cursor"), body.get("boot")))
                 return self.respond({}, 404)
             if path == "/api/health":
                 ok = self.server.relay.ready.is_set()

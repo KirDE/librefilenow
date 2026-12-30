@@ -1,7 +1,10 @@
+import { get } from "svelte/store";
+import { t } from "$lib/i18n";
+import { getFiles, markFileError } from "$lib/stores/convert-store.svelte";
 import { request } from "./http";
 
 type Message = { event: string; payload: unknown };
-type Batch = { boot: string; cursor: number; events: Message[] };
+type Batch = { boot: string; cursor: number; events: Message[]; lostConversions?: boolean };
 type Callback = (value: unknown) => void;
 
 // One long poll per tab. The relay shares a Tauri subscription between tabs
@@ -58,15 +61,26 @@ export function createEvents() {
     for (;;) {
       try {
         const batch: Batch = await request("/api/events", { boot, cursor });
-        if (boot && boot !== batch.boot) {
+        const restarted = boot !== null && boot !== batch.boot;
+        if (restarted) {
           queue = undefined;
           subscriptions.clear();
           const names = new Set(listeners.values());
           await Promise.all([...names].filter(name => !name.startsWith("tauri://")).map(subscribe));
         }
+        for (const message of batch.events) deliver(message);
+        if (restarted && !queue) deliver({ event: "queue-state-update", payload: [] });
+        if (restarted || (boot !== null && batch.lostConversions)) {
+          // Replayed completions have already settled their files. Release
+          // batch waiters whose results can no longer be recovered.
+          for (const file of getFiles()) {
+            if (file.status === "converting" && file.conversionId !== undefined) {
+              markFileError(file.conversionId, get(t)("web.disconnected"));
+            }
+          }
+        }
         boot = batch.boot;
         cursor = batch.cursor;
-        for (const message of batch.events) deliver(message);
         ready();
       } catch {
         await new Promise(resolve => setTimeout(resolve, 1200));

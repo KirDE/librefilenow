@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { addFiles, clearFiles, getFiles, markFileComplete, markFileConverting } from "$lib/stores/convert-store.svelte";
 import { installBridge, message } from "./bridge";
 import { createEvents } from "./events";
 import { request } from "./http";
 
-afterEach(() => vi.unstubAllGlobals());
+vi.hoisted(() => { vi.stubGlobal("$state", <T>(value: T) => value); });
+afterEach(() => {
+  clearFiles();
+  vi.unstubAllGlobals();
+});
 
 describe("browser transport", () => {
   it("returns Tauri's exact button labels to ask() and confirm()", () => {
@@ -36,6 +41,29 @@ describe("browser transport", () => {
     const error = { code: "busy" };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error })));
     await expect(request("/api/invoke", {})).rejects.toEqual(error);
+  });
+
+  it.each([
+    { boot: "a", lostConversions: false, pending: "converting" },
+    { boot: "a", lostConversions: true, pending: "error" },
+    { boot: "b", lostConversions: false, pending: "error" },
+  ])("settles replayed conversions before handling gaps ($boot, $lostConversions)", async ({ boot, lostConversions, pending }) => {
+    let resume!: (reply: Response) => void;
+    const poll = vi.fn()
+      .mockResolvedValueOnce(Response.json({ boot: "a", cursor: 1, events: [] }))
+      .mockReturnValueOnce(new Promise<Response>(resolve => { resume = resolve; }))
+      .mockImplementation(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", (url: string) => url === "/api/events" ? poll() : Promise.resolve(Response.json({ result: 1 })));
+    const events = createEvents();
+    const queue = vi.fn();
+    await events.listen("queue-state-update", events.transformCallback(queue));
+    await events.listen("convert-complete", events.transformCallback(() => markFileComplete(1, "one.flac", 100)));
+    addFiles(["one.wav", "two.wav"]);
+    getFiles().forEach((file, index) => markFileConverting(file.id, index + 1));
+    resume(Response.json({ boot, cursor: 500, lostConversions, events: [{ event: "convert-complete", payload: { id: 1 } }] }));
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(3));
+    expect(getFiles().map(file => file.status)).toEqual(["complete", pending]);
+    if (boot === "b") expect(queue).toHaveBeenCalledWith(expect.objectContaining({ payload: [] }));
   });
 
   it("shares subscriptions, restores them on restart and unregisters callbacks", async () => {

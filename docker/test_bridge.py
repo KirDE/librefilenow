@@ -29,6 +29,7 @@ class BridgeTest(unittest.TestCase):
 
         self.relay = object.__new__(server.Transport)
         self.relay.ready = threading.Event()
+        self.relay.events = server.EventLog()
         self.relay.dispatch = lambda cmd, args: {"result": cmd}
         self.http = server.Server(("127.0.0.1", 0), self.relay)
         self.addCleanup(self.http.server_close)
@@ -96,9 +97,41 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(existing.read_bytes(), b"keep")
 
     def test_queue_snapshot_after_container_restart(self):
-        self.relay.events = threading.Condition()
-        self.relay.revision = 3
-        self.relay.queue = {"event": "queue-state-update", "payload": []}
+        queue = {"event": "queue-state-update", "payload": []}
+        self.relay.events.append(queue)
         status, batch = self.request("/api/events", {"boot": "previous", "cursor": 42})
         self.assertEqual(status, 200)
-        self.assertEqual(batch, {"boot": server.BOOT, "cursor": 3, "events": [self.relay.queue]})
+        self.assertEqual(batch, {"boot": server.BOOT, "cursor": 1, "events": [queue]})
+
+    def test_suspended_tab_recovers_queue_and_unseen_completions_once(self):
+        events = self.relay.events
+        queue = {"event": "queue-state-update", "payload": [{"id": 2}]}
+        done = {"event": "convert-complete", "payload": {"id": 7}}
+        recent = {"event": "download-complete", "payload": {"course_name": "test"}}
+        events.append({"event": "convert-complete", "payload": {"id": 6}})
+        events.append(done)
+        events.append(queue)
+        for i in range(400):
+            events.append({"event": "convert-progress", "payload": {"id": i + 8}})
+        events.append(recent)
+        status, batch = self.request("/api/events", {"boot": server.BOOT, "cursor": 1})
+        self.assertEqual(status, 200)
+        self.assertFalse(batch["lostConversions"])
+        self.assertEqual(batch["cursor"], 404)
+        self.assertEqual([e for e in batch["events"] if e["event"] != "convert-progress"],
+                         [done, queue, recent])
+        self.assertEqual(events.poll(None, None)["events"], [queue])
+        self.assertEqual(events.poll(403, server.BOOT)["events"], [recent])
+        current = {"event": "queue-state-update", "payload": []}
+        events.append(current)
+        self.assertEqual(events.poll(batch["cursor"], server.BOOT)["events"], [current])
+        replay = events.poll(1, server.BOOT)["events"]
+        self.assertNotIn(queue, replay)
+        self.assertEqual(replay.count(current), 1)
+
+    def test_conversion_history_overflow_is_reported_only_to_affected_tabs(self):
+        events = self.relay.events
+        for i in range(401):
+            events.append({"event": "convert-complete", "payload": {"id": i}})
+        self.assertTrue(events.poll(0, server.BOOT)["lostConversions"])
+        self.assertFalse(events.poll(1, server.BOOT)["lostConversions"])
