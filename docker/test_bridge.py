@@ -46,6 +46,7 @@ class BridgeTest(unittest.TestCase):
             body = json.dumps(body)
         client.request("GET" if body is None else "POST", path, body, defaults | (headers or {}))
         response = client.getresponse()
+        self.headers = response.headers
         data = response.read()
         if response.getheader("Content-Type", "").startswith("application/json"):
             data = json.loads(data)
@@ -81,6 +82,25 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.request(media, headers={"Range": "bytes=-2"}), (206, b"45"))
         self.assertEqual(self.request(media, headers={"Range": "bytes=10-"})[0], 416)
         self.assertEqual(self.request("/files/save?name=two+words.txt", {})[0], 409)
+
+    def test_open_downloads_documents_as_attachments_and_keeps_previews_separate(self):
+        for name in ("notes #1.pdf", "архив.zip"):
+            path = self.downloads / name
+            path.write_bytes(b"test data")
+            query = "?" + urlencode({"path": path})
+            self.assertEqual(self.request("/files/media" + query)[0], 400)
+            self.assertEqual(self.request("/files/open" + query), (200, b"test data"))
+            self.assertEqual(self.headers.get_content_type(), "application/octet-stream")
+            self.assertEqual(self.headers.get_content_disposition(), "attachment")
+            self.assertEqual(self.headers.get_filename(), name)
+        path = self.downloads / "notes.txt"
+        path.write_bytes(b"preview")
+        self.assertEqual(self.request("/files/open?" + urlencode({"path": path})), (200, b"preview"))
+        self.assertEqual(self.headers.get_content_type(), "text/plain")
+        self.assertIsNone(self.headers.get_content_disposition())
+        status, imported = self.request("/files/upload?name=import.pdf", b"temporary")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("/files/open?" + urlencode(imported))[0], 400)
 
     def test_import_and_conversion_keep_existing_files(self):
         status, data = self.request("/files/upload?name=sample.wav", b"sample")

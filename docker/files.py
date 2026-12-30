@@ -7,7 +7,7 @@ import secrets
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 
 ROOT = Path("/home/desktop/Downloads")
@@ -150,9 +150,12 @@ def conversion_path(folder, name):
     raise FileExistsError
 
 
-def stream(handler, path):
+def stream(handler, path, *, allow_attachment=False):
     ext = extension(path.name)
-    if not safe_name(path.name) or ext not in MEDIA:
+    attachment = ext not in MEDIA
+    if not safe_name(path.name) or ext not in ALLOWED:
+        raise ValueError
+    if attachment and (not allow_attachment or not path.is_relative_to(ROOT)):
         raise ValueError
     with directory(path.parent, imported=path.is_relative_to(IMPORTS)) as fd:
         flags = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY
@@ -181,7 +184,9 @@ def stream(handler, path):
                 handler.end_headers()
                 return
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        if ext == "vtt":
+        if attachment:
+            content_type = "application/octet-stream"
+        elif ext == "vtt":
             content_type = "text/vtt"
         elif ext in {"srt", "ass", "ssa", "txt", "md", "csv"}:
             content_type = "text/plain; charset=utf-8"
@@ -191,6 +196,8 @@ def stream(handler, path):
             content_type = "application/octet-stream"
         handler.send_response(206 if requested else 200)
         handler.send_header("Content-Type", content_type)
+        if attachment:
+            handler.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(path.name))
         handler.send_header("Accept-Ranges", "bytes")
         # The parent also supplies its standard policy and same-origin headers.
         handler.send_header("Content-Security-Policy", "default-src 'none'; media-src 'self'; img-src 'self'; sandbox")
@@ -220,6 +227,8 @@ def handle(handler):
                 return reply(handler, items=listing(path))
             if url.path == "/files/media":
                 return stream(handler, path)
+            if url.path == "/files/open":
+                return stream(handler, path, allow_attachment=True)
         if handler.command == "POST":
             name = params.get("name", [""])[0]
             if not safe_name(name) or len(name.encode()) > 255:

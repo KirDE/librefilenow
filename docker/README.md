@@ -37,6 +37,8 @@ LFN_PORT=17680
 
 The browser file picker can select files already in this folder, create subfolders, and import individual supported files up to 256 MiB into temporary storage. Temporary files share the 1 GiB RAM-backed scratch space and disappear when the container stops. For large inputs, use the mounted folder. Do not mount your entire home directory.
 
+To retrieve files from the default Docker volume, open a completed download or browse its folder in the app. The browser previews supported media and saves supported documents and archives, including PDFs and ZIPs, as attachments. A bind mount makes the same files available directly on your host.
+
 ## Operation
 
 - `docker compose ps` shows health. If startup fails, check `docker compose logs --tail 60 librefilenow` and the folder permissions.

@@ -27,11 +27,14 @@ export function initialFolder(path: string, directory: boolean) {
   return folder.startsWith(downloads + "/") && !folder.split("/").includes("..") ? folder : downloads;
 }
 
-export function mediaURL(path: string) {
+function fileURL(operation: "media" | "open", path: string) {
   if (!path || !(path.startsWith(downloads + "/") || path.startsWith(imports + "/"))
       || path.split("/").includes("..")) return "";
-  return new URL(endpoint("media", { path }), location.origin).href;
+  return new URL(endpoint(operation, { path }), location.origin).href;
 }
+
+export const mediaURL = (path: string) => fileURL("media", path);
+export const openFileURL = (path: string) => fileURL("open", path);
 
 export async function listFiles(path: string) {
   return (await request<{ items: Entry[] }>(endpoint("list", { path }))).items;

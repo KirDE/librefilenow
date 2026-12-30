@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { downloads, initialFolder, matchesFilter, mediaURL, openTab, upload } from "./files";
+import { downloads, initialFolder, matchesFilter, mediaURL, openFileURL, openTab, upload } from "./files";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -28,6 +28,20 @@ describe("web file chooser", () => {
     }
     expect(mediaURL(downloads + "-backup/clip.mp4")).toBe("");
     expect(mediaURL(downloads + "/../clip.mp4")).toBe("");
+  });
+
+  it("routes explicit opens separately from embedded previews", () => {
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:12345" });
+    for (const name of ["guide #1.pdf", "文章 + docs.zip", "clip.mp4"]) {
+      const path = downloads + "/" + name;
+      const url = new URL(openFileURL(path));
+      expect(url.origin).toBe(location.origin);
+      expect(url.pathname).toBe("/files/open");
+      expect(url.searchParams.get("path")).toBe(path);
+      expect(new URL(mediaURL(path)).pathname).toBe("/files/media");
+    }
+    expect(openFileURL(downloads + "/../guide.pdf")).toBe("");
+    expect(openFileURL(downloads + "-backup/guide.pdf")).toBe("");
   });
 
   it("only opens web links in a separate tab", () => {

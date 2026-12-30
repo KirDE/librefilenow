@@ -3,7 +3,7 @@
   import { t } from "$lib/i18n";
   import DialogContainer from "$components/dialog/DialogContainer.svelte";
   import {
-    basename, createPath, downloads, initialFolder, listFiles, matchesFilter, mediaURL, openTab,
+    basename, createPath, downloads, initialFolder, listFiles, matchesFilter, openFileURL,
     parent, upload, type Choice, type Entry, type PickerMode, type PickerOptions,
   } from "./files";
 
@@ -123,8 +123,9 @@
                 {item.name}/
               </button>
             {:else if browsing}
-              <button type="button" class="btn btn-ghost" class:current={path === focusPath}
-                disabled={busy || !item.preview} onclick={() => openTab(mediaURL(path))}>{item.name}</button>
+              <a class="btn btn-ghost" class:current={path === focusPath} href={openFileURL(path)}
+                target={item.preview ? "_blank" : undefined} download={item.preview ? undefined : item.name}
+                rel="noopener noreferrer external">{item.name}</a>
             {:else}
               <label class="sheet-option">
                 <input type={multiple ? "checkbox" : "radio"} name="web-file" disabled={busy}
